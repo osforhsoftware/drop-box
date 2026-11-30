@@ -1,4 +1,11 @@
 import { replaceDraft } from "./draft";
+import {
+  compactBrand,
+  compactModel,
+  compactProduct,
+  compactTemplateProduct,
+  sanitizeStoredMediaUrl,
+} from "./storageSafe";
 
 /** Prepare session draft for checkout from a template product purchase. */
 export function startTemplateCheckout({
@@ -14,15 +21,22 @@ export function startTemplateCheckout({
     throw new Error("Selected device (brand, model) and case type are required");
   }
 
-  const designUrl = template.thumbnail || template.images?.[0];
-  const price = explicitPrice ?? product.price ?? template.effective_price ?? template.sale_price ?? template.price;
-  const pricedProduct = { ...product, price };
+  const compactTpl = compactTemplateProduct(template, model?.name);
+  const designUrl =
+    sanitizeStoredMediaUrl(template?.thumbnail || template?.images?.[0])
+    || compactTpl?.thumbnail
+    || null;
+  const price = explicitPrice ?? product.price ?? compactTpl?.effective_price ?? compactTpl?.sale_price ?? compactTpl?.price ?? 0;
+  const pricedProduct = compactProduct({ ...product, price });
+  const lightBrand = compactBrand(brand);
+  const lightModel = compactModel(model);
+
   const line = {
     cart_id: crypto.randomUUID(),
-    template_product: template,
+    template_product: compactTpl,
     template_product_id: template.id,
-    brand,
-    model,
+    brand: lightBrand,
+    model: lightModel,
     product: pricedProduct,
     design_url: designUrl,
     preview_url: designUrl,
@@ -35,10 +49,10 @@ export function startTemplateCheckout({
   // so checkout/order always use Brand + Model from "Select your device"
   return replaceDraft({
     source: "template_product",
-    brand,
-    model,
+    brand: lightBrand,
+    model: lightModel,
     product: pricedProduct,
-    template_product: template,
+    template_product: compactTpl,
     template_product_id: template.id,
     design_url: designUrl,
     preview_url: designUrl,

@@ -1,6 +1,13 @@
 import { api } from "./api";
 import { startTemplateCheckout } from "./templateCheckout";
 import { isModelOutOfStock, productHasAvailableStock, getModelPrice } from "../constants/templateProducts";
+import {
+  compactBrand,
+  compactModel,
+  compactProduct,
+  compactTemplateProduct,
+  sanitizeStoredMediaUrl,
+} from "./storageSafe";
 
 export async function resolveCatalogForTemplate(template) {
   if (!productHasAvailableStock(template)) {
@@ -66,20 +73,27 @@ export async function resolveCatalogForTemplate(template) {
 }
 
 export function buildCartItem(template, { brand, model, product }) {
-  const designUrl = template.thumbnail || template.images?.[0];
   const pricing = getModelPrice(template, model?.name);
   const price = pricing.effective_price;
-  return {
-    template_product: {
+  const compactTpl = compactTemplateProduct(
+    {
       ...template,
       price: pricing.price,
       sale_price: pricing.sale_price,
       effective_price: pricing.effective_price,
     },
+    model?.name
+  );
+  const designUrl =
+    sanitizeStoredMediaUrl(template?.thumbnail || template?.images?.[0])
+    || compactTpl?.thumbnail
+    || null;
+  return {
+    template_product: compactTpl,
     template_product_id: template.id,
-    brand,
-    model,
-    product: { ...product, price },
+    brand: compactBrand(brand),
+    model: compactModel(model),
+    product: compactProduct({ ...product, price }),
     price,
     design_url: designUrl,
     preview_url: designUrl,

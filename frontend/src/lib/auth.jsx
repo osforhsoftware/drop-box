@@ -27,13 +27,13 @@ export const AuthProvider = ({ children }) => {
         setUser(data);
         return data;
       }
-      localStorage.removeItem("form_token");
+      safeLocalStorage.removeItem("form_token");
       setUser(null);
       return null;
     } catch (error) {
       const status = error?.response?.status;
       if (status === 401 || status === 403) {
-        localStorage.removeItem("form_token");
+        safeLocalStorage.removeItem("form_token");
         setUser(null);
         return null;
       }
@@ -51,7 +51,7 @@ export const AuthProvider = ({ children }) => {
 
   const login = async (email, password, security = {}) => {
     const { data } = await api.post("/auth/login", { email, password, ...security });
-    if (data.access_token) localStorage.setItem("form_token", data.access_token);
+    if (data.access_token) safeLocalStorage.setItem("form_token", data.access_token);
     setAuthError(null);
     setUser(data.user);
     return data.user;
@@ -59,7 +59,7 @@ export const AuthProvider = ({ children }) => {
 
   const completeGoogleLogin = async (code) => {
     const { data } = await api.post("/auth/google/exchange", { code });
-    if (data.access_token) localStorage.setItem("form_token", data.access_token);
+    if (data.access_token) safeLocalStorage.setItem("form_token", data.access_token);
     setAuthError(null);
     setUser(data.user);
     return data.user;
@@ -73,7 +73,7 @@ export const AuthProvider = ({ children }) => {
 
   const logout = async ({ redirectTo } = {}) => {
     await api.post("/auth/logout").catch(() => {});
-    localStorage.removeItem("form_token");
+    safeLocalStorage.removeItem("form_token");
     setUser(null);
     setAuthError(null);
     if (redirectTo) window.location.replace(redirectTo);

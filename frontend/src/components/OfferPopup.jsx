@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import { Link } from "react-router-dom";
 import { X } from "lucide-react";
 import { api, resolveMediaUrl } from "../lib/api";
+import { safeSessionStorage } from "../lib/storageSafe";
 
 const DISMISS_PREFIX = "form_popup_dismissed_";
 
@@ -15,7 +16,7 @@ export default function OfferPopup() {
       .then((r) => {
         const active = r.data?.offer;
         if (!active) return;
-        if (sessionStorage.getItem(`${DISMISS_PREFIX}${active.id}`)) return;
+        if (safeSessionStorage.getItem(`${DISMISS_PREFIX}${active.id}`)) return;
         setOffer(active);
         setVisible(true);
       })
@@ -23,7 +24,7 @@ export default function OfferPopup() {
   }, []);
 
   const dismiss = () => {
-    if (offer) sessionStorage.setItem(`${DISMISS_PREFIX}${offer.id}`, "1");
+    if (offer) safeSessionStorage.setItem(`${DISMISS_PREFIX}${offer.id}`, "1");
     setVisible(false);
   };
 

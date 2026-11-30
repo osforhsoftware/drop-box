@@ -1,8 +1,10 @@
+import { safeLocalStorage } from "./storageSafe";
+
 const KEY = "form_wishlist";
 
 export function getWishlist() {
   try {
-    const raw = localStorage.getItem(KEY);
+    const raw = safeLocalStorage.getItem(KEY);
     return raw ? JSON.parse(raw) : [];
   } catch {
     return [];
@@ -16,7 +18,7 @@ export function isWishlisted(id) {
 export function toggleWishlist(id) {
   const list = getWishlist();
   const next = list.includes(id) ? list.filter((x) => x !== id) : [...list, id];
-  localStorage.setItem(KEY, JSON.stringify(next));
+  safeLocalStorage.setItem(KEY, JSON.stringify(next));
   window.dispatchEvent(new CustomEvent("wishlist-change"));
   return next;
 }

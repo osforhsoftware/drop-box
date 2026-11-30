@@ -1,9 +1,12 @@
-// Simple sessionStorage-backed customization draft
+// Safe sessionStorage-backed customization & checkout draft (with in-memory fallback)
+import { compactDraft, safeSessionStorage } from "./storageSafe";
+
 const KEY = "form_draft";
 
 export const getDraft = () => {
   try {
-    return JSON.parse(sessionStorage.getItem(KEY) || "{}");
+    const raw = safeSessionStorage.getItem(KEY);
+    return raw ? JSON.parse(raw) : {};
   } catch {
     return {};
   }
@@ -12,8 +15,8 @@ export const getDraft = () => {
 /** Merge patch into the current draft (step-by-step customize flow). */
 export const setDraft = (patch) => {
   const cur = getDraft();
-  const next = { ...cur, ...patch };
-  sessionStorage.setItem(KEY, JSON.stringify(next));
+  const next = compactDraft({ ...cur, ...patch });
+  safeSessionStorage.setItem(KEY, JSON.stringify(next));
   return next;
 };
 
@@ -23,9 +26,9 @@ export const setDraft = (patch) => {
  * custom design preview cannot leak into the order summary.
  */
 export const replaceDraft = (data) => {
-  const next = data && typeof data === "object" ? data : {};
-  sessionStorage.setItem(KEY, JSON.stringify(next));
+  const next = compactDraft(data && typeof data === "object" ? data : {});
+  safeSessionStorage.setItem(KEY, JSON.stringify(next));
   return next;
 };
 
-export const clearDraft = () => sessionStorage.removeItem(KEY);
+export const clearDraft = () => safeSessionStorage.removeItem(KEY);

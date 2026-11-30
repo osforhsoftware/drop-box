@@ -36,9 +36,11 @@ export const api = axios.create({
   withCredentials: true,
 });
 
+import { safeLocalStorage } from "./storageSafe";
+
 // Attach token from localStorage if present (fallback for environments where cookies cross-origin fail)
 api.interceptors.request.use((config) => {
-  const token = localStorage.getItem("form_token");
+  const token = safeLocalStorage.getItem("form_token");
   if (token) config.headers.Authorization = `Bearer ${token}`;
   return config;
 });

@@ -1,23 +1,29 @@
 import { createContext, useContext, useState, useEffect } from "react";
 import { toast } from "sonner";
 import { maxPurchasableQuantity } from "../constants/templateProducts";
+import { compactCartItem, safeLocalStorage } from "./storageSafe";
 
 const CartContext = createContext(null);
 
 export function CartProvider({ children }) {
   const [cartItems, setCartItems] = useState(() => {
     try {
-      return JSON.parse(localStorage.getItem("form_cart") || "[]");
+      const parsed = JSON.parse(safeLocalStorage.getItem("form_cart") || "[]");
+      return Array.isArray(parsed) ? parsed.map(compactCartItem).filter(Boolean) : [];
     } catch {
       return [];
     }
   });
 
   useEffect(() => {
-    localStorage.setItem("form_cart", JSON.stringify(cartItems));
+    const compacted = cartItems.map(compactCartItem).filter(Boolean);
+    safeLocalStorage.setItem("form_cart", JSON.stringify(compacted));
   }, [cartItems]);
 
-  const addToCart = (item) => {
+  const addToCart = (rawItem) => {
+    const item = compactCartItem(rawItem);
+    if (!item?.brand?.id || !item?.model?.id || !item?.product?.id) return;
+
     setCartItems((prev) => {
       // Check if similar item exists (same design, brand, model, template)
       const existing = prev.find(

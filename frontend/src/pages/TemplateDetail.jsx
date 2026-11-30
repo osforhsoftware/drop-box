@@ -4,6 +4,7 @@ import { ArrowLeft, ShoppingBag, Star, Zap, ChevronLeft, ChevronRight, ZoomIn } 
 import { api, resolveMediaUrl } from "../lib/api";
 import { useAuth } from "../lib/auth";
 import { startTemplateCheckout } from "../lib/templateCheckout";
+import { compactTemplateProduct, sanitizeStoredMediaUrl } from "../lib/storageSafe";
 import {
   formatPrice,
   caseTypeLabel,
@@ -420,19 +421,30 @@ export default function TemplateDetail() {
       const itemPrice = currentPrice;
       const pricedProduct = { ...resolvedProduct, price: itemPrice };
       const materialName = selectedMaterialLabel || resolvedProduct?.name || activeTemplate.title;
-      const designUrl = activeTemplate.thumbnail || activeTemplate.images?.[0] || template?.thumbnail;
-
-      addToCart({
-        template_product: {
-          ...activeTemplate,
+      const designUrl = sanitizeStoredMediaUrl(
+        activeTemplate.thumbnail || activeTemplate.images?.[0] || template?.thumbnail
+      );
+      const lightTemplate = compactTemplateProduct(
+        {
+          id: activeTemplate.id,
+          slug: activeTemplate.slug || template?.slug,
           title: displayTitle,
-          description: displayDescription,
           case_type: activeTemplate.case_type || resolvedProduct?.slug,
           case_type_label: materialName,
           material: displayMaterial,
           price: currentPrice,
+          sale_price: activeTemplate.sale_price ?? null,
           effective_price: currentPrice,
+          stock: activeTemplate.stock,
+          in_stock: activeTemplate.in_stock,
+          variants: activeTemplate.variants || activeTemplate.variant_inventory,
+          thumbnail: designUrl,
         },
+        model?.name
+      );
+
+      addToCart({
+        template_product: lightTemplate,
         template_product_id: activeTemplate.id,
         brand,
         model,
@@ -521,18 +533,30 @@ export default function TemplateDetail() {
       const itemPrice = currentPrice;
       const pricedProduct = { ...resolvedProduct, price: itemPrice };
       const materialName = selectedMaterialLabel || resolvedProduct?.name || activeTemplate.title;
-
-      startTemplateCheckout({
-        template: {
-          ...activeTemplate,
+      const designUrl = sanitizeStoredMediaUrl(
+        activeTemplate.thumbnail || activeTemplate.images?.[0] || template?.thumbnail
+      );
+      const lightTemplate = compactTemplateProduct(
+        {
+          id: activeTemplate.id,
+          slug: activeTemplate.slug || template?.slug,
           title: displayTitle,
-          description: displayDescription,
           case_type: activeTemplate.case_type || resolvedProduct?.slug,
           case_type_label: materialName,
           material: displayMaterial,
           price: currentPrice,
+          sale_price: activeTemplate.sale_price ?? null,
           effective_price: currentPrice,
+          stock: activeTemplate.stock,
+          in_stock: activeTemplate.in_stock,
+          variants: activeTemplate.variants || activeTemplate.variant_inventory,
+          thumbnail: designUrl,
         },
+        model?.name
+      );
+
+      startTemplateCheckout({
+        template: lightTemplate,
         brand,
         model,
         product: pricedProduct,
