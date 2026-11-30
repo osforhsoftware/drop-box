@@ -2978,7 +2978,11 @@ api.get("/shop/templates/:slug", async (req, res) => {
     const related = groupProductsForListing(relatedDocs)
       .map((group) => toPublicListingProduct(group, labelMap))
       .filter(Boolean)
-      .slice(0, 8);
+      .slice(0, 4)
+      .map(({ variants: _v, variant_inventory: _vi, phone_models: _pm, ...card }) => ({
+        ...card,
+        stock: card.in_stock ? Math.max(1, Number(card.stock) || 1) : 0,
+      }));
 
     const publicItem = toPublicProduct(item);
 

@@ -890,7 +890,7 @@ function templateProductMediaIsShared(imageUrl, products, excludeIds = []) {
 
 function toPublicProduct(doc) {
   if (!doc || isTrashed(doc) || doc.status !== "published") return null;
-  const { _id, ...rest } = doc;
+  const { _id, variant_inventory: _rawVariantInventory, ...rest } = doc;
   const compatibility = normalizeCompatibility(rest.compatibility, rest.phone_brand, rest.phone_models);
   const allModels = Array.isArray(rest.phone_models) && rest.phone_models.length > 0
     ? rest.phone_models
@@ -920,12 +920,17 @@ function toPublicProduct(doc) {
   return product;
 }
 
+
+
+
 function humanizeCaseType(slug) {
   const key = String(slug || "").trim().replace(/-case$/i, "").replace(/-/g, " ");
   if (!key) return "";
   const titled = key.replace(/\b\w/g, (letter) => letter.toUpperCase());
   return /case$/i.test(titled) ? titled : `${titled} Case`;
 }
+
+
 
 function getUpdatedTemplateTitle(template, selectedVariant, selectedProduct) {
   if (!template) return "";
