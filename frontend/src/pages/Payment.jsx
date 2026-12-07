@@ -38,6 +38,7 @@ export default function Payment() {
   const [submitting, setSubmitting] = useState(false);
   const [copied, setCopied] = useState(false);
   const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
   const [paying, setPaying] = useState(false);
 
   const refreshOrder = useCallback(async () => {
@@ -47,8 +48,21 @@ export default function Payment() {
   }, [orderId]);
 
   useEffect(() => {
-    refreshOrder().catch(() => {});
-    api.get("/settings").then((r) => setSettings(r.data));
+    let cancelled = false;
+    (async () => {
+      try {
+        const data = await refreshOrder();
+        if (cancelled || !data?.razorpay_order_id || data.payment_status === "approved") return;
+        const recovered = await api.post(`/orders/${data.order_id}/reconcile-payment`);
+        if (cancelled) return;
+        if (recovered.data?.paid || recovered.data?.payment_status === "approved") {
+          clearDraft();
+          await refreshOrder();
+        }
+      } catch { /* leave the payment page in place */ }
+    })();
+    api.get("/settings").then((r) => { if (!cancelled) setSettings(r.data); });
+    return () => { cancelled = true; };
   }, [orderId, refreshOrder]);
 
   const onDrop = async (files) => {
@@ -71,6 +85,7 @@ export default function Payment() {
   const payWithRazorpay = useCallback(async () => {
     if (!order) return;
     setError("");
+    setNotice("");
     setPaying(true);
     try {
       const loaded = await loadRazorpayScript();
@@ -79,6 +94,29 @@ export default function Payment() {
       }
 
       const { data } = await api.post(`/orders/${order.order_id}/razorpay-order`);
+      let checkoutSettled = false;
+      const finishPaid = () => {
+        checkoutSettled = true;
+        clearDraft();
+        navigate(`/track/${order.order_id}`);
+      };
+      const recoverPaidOrder = async () => {
+        try {
+          const { data: recovered } = await api.post(`/orders/${order.order_id}/reconcile-payment`);
+          if (recovered?.paid || recovered?.payment_status === "approved") {
+            finishPaid();
+            return true;
+          }
+        } catch { /* order refresh below is the fallback */ }
+        try {
+          const fresh = await refreshOrder();
+          if (fresh?.payment_status === "approved") {
+            finishPaid();
+            return true;
+          }
+        } catch { /* caller shows the checkout error */ }
+        return false;
+      };
       const options = {
         key: data.key_id,
         amount: data.amount,
@@ -97,39 +135,63 @@ export default function Payment() {
         theme: { color: "#e85d4c" },
         modal: {
           ondismiss: async () => {
-            setPaying(false);
+            // UPI app-switch closes the modal after a successful charge and often
+            // never calls the success handler. Ask Razorpay before recording a failure.
+            if (checkoutSettled) return;
+            setPaying(true);
+            setError("");
+            setNotice("Confirming your payment… Please stay on this page. Do not pay again.");
             try {
-              await api.post(`/orders/${order.order_id}/report-payment`, { outcome: "cancelled" });
-            } catch { /* keep local cancelled copy */ }
+              const reported = await api.post(`/orders/${order.order_id}/report-payment`, { outcome: "cancelled" });
+              if (reported.data?.payment_status === "approved") {
+                finishPaid();
+                return;
+              }
+              if (reported.data?.confirming) {
+                for (let attempt = 0; attempt < 4 && !checkoutSettled; attempt += 1) {
+                  await new Promise((resolve) => setTimeout(resolve, 2000));
+                  if (checkoutSettled) return;
+                  try {
+                    const { data: recovered } = await api.post(`/orders/${order.order_id}/reconcile-payment`, { attempts: 1 });
+                    if (recovered?.paid || recovered?.payment_status === "approved") {
+                      finishPaid();
+                      return;
+                    }
+                  } catch { /* keep confirming */ }
+                }
+                if (!checkoutSettled) {
+                  setNotice("Payment is still processing. If money was deducted, do not pay again. Refresh this page in a minute.");
+                  setPaying(false);
+                }
+                return;
+              }
+            } catch { /* keep local copy and re-check the order */ }
+            if (checkoutSettled) return;
             try {
               const fresh = await refreshOrder();
               if (fresh?.payment_status === "approved") {
-                clearDraft();
-                navigate(`/track/${order.order_id}`);
+                finishPaid();
                 return;
               }
-            } catch { /* keep cancelled copy */ }
-            setError("Payment cancelled. You can try again when ready.");
+            } catch { /* show the cancelled copy */ }
+            if (!checkoutSettled) {
+              setNotice("");
+              setError("Payment cancelled. You can try again when ready.");
+              setPaying(false);
+            }
           },
         },
         handler: async (response) => {
+          checkoutSettled = true;
           try {
             await api.post(`/orders/${order.order_id}/verify-payment`, {
               razorpay_order_id: response.razorpay_order_id,
               razorpay_payment_id: response.razorpay_payment_id,
               razorpay_signature: response.razorpay_signature,
             });
-            clearDraft();
-            navigate(`/track/${order.order_id}`);
+            finishPaid();
           } catch (err) {
-            try {
-              const fresh = await refreshOrder();
-              if (fresh?.payment_status === "approved") {
-                clearDraft();
-                navigate(`/track/${order.order_id}`);
-                return;
-              }
-            } catch { /* fall through to verify error */ }
+            if (await recoverPaidOrder()) return;
             setError(err.response?.data?.detail || "Payment verification failed. Contact support if amount was deducted.");
             setPaying(false);
           }
@@ -138,20 +200,27 @@ export default function Payment() {
 
       const rzp = new window.Razorpay(options);
       rzp.on("payment.failed", async (response) => {
+        if (checkoutSettled) return;
         const desc = response?.error?.description || response?.error?.reason || "Payment failed";
         try {
-          await api.post(`/orders/${order.order_id}/report-payment`, { outcome: "failed", reason: desc });
-        } catch { /* webhook may still mark failed */ }
+          const reported = await api.post(`/orders/${order.order_id}/report-payment`, { outcome: "failed", reason: desc });
+          if (reported.data?.payment_status === "approved") {
+            finishPaid();
+            return;
+          }
+        } catch { /* webhook may still mark the order */ }
+        if (checkoutSettled) return;
         try {
           const fresh = await refreshOrder();
           if (fresh?.payment_status === "approved") {
-            clearDraft();
-            navigate(`/track/${order.order_id}`);
+            finishPaid();
             return;
           }
         } catch { /* show gateway error */ }
-        setError(desc);
-        setPaying(false);
+        if (!checkoutSettled) {
+          setError(desc);
+          setPaying(false);
+        }
       });
       rzp.open();
     } catch (err) {
@@ -204,6 +273,11 @@ export default function Payment() {
         </p>
 
         <div className="glass rounded-2xl p-8 space-y-6">
+          {notice && (
+            <div className="text-sm text-amber-200 bg-amber-500/10 border border-amber-500/20 rounded-lg px-4 py-3" data-testid="payment-notice">
+              {notice}
+            </div>
+          )}
           {error && (
             <div className="text-sm text-red-400 bg-red-500/10 border border-red-500/20 rounded-lg px-4 py-3" data-testid="payment-error">
               {error}
@@ -216,7 +290,7 @@ export default function Payment() {
             className={`btn-primary w-full flex items-center justify-center gap-2 ${paying ? "opacity-60" : ""}`}
           >
             <CreditCard className="w-4 h-4" />
-            {paying ? "Opening checkout…" : `Pay ₹${order.amount} with Razorpay`}
+            {paying ? (notice ? "Confirming payment…" : "Opening checkout…") : `Pay ₹${order.amount} with Razorpay`}
           </button>
           <p className="text-xs text-white/40 text-center">
             You will be redirected to Razorpay&apos;s secure checkout. Do not refresh until payment completes.

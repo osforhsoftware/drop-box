@@ -179,42 +179,48 @@ function verifyWebhookSignature(rawBody, signatureHeader) {
   return safeTimingEqualHex(expected, signatureHeader);
 }
 
-/**
- * Second independent check: fetch payment from Razorpay and confirm
- * status/amount/currency against our order (never trust client alone).
- */
-async function fetchAndConfirmPayment(razorpay_payment_id, appOrder) {
-  const client = getRazorpayClient();
-  let payment;
-  try {
-    payment = await client.payments.fetch(razorpay_payment_id);
-  } catch (err) {
-    const wrapped = new Error(err?.error?.description || err.message || "Could not fetch payment from Razorpay");
-    wrapped.status = err?.statusCode === 401 || err?.statusCode === 403 ? 401 : 502;
-    wrapped.code = "RAZORPAY_FETCH_FAILED";
-    wrapped.cause = err;
-    throw wrapped;
-  }
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
 
+function paymentStatus(payment) {
+  return String(payment?.status || "").toLowerCase();
+}
+
+function wrapRazorpayError(err, fallbackMessage, code) {
+  const wrapped = new Error(err?.error?.description || err.message || fallbackMessage);
+  wrapped.status = err?.statusCode === 401 || err?.statusCode === 403 ? 401 : 502;
+  wrapped.code = code;
+  wrapped.cause = err;
+  return wrapped;
+}
+
+/**
+ * Checkout often returns while the payment is still "authorized".
+ * Amount, currency, and order id must match before we capture or approve it.
+ * allowAuthorized is only for the check that runs before capture.
+ */
+function paymentMismatch(payment, appOrder, { allowAuthorized = false } = {}) {
+  const status = paymentStatus(payment);
   const expectedPaise = amountToPaise(appOrder.amount);
   const expectedCurrency = String(appOrder.currency || "INR").toUpperCase();
-  const paidAmount = Number(payment.amount);
-  const paidCurrency = String(payment.currency || "").toUpperCase();
-  const status = String(payment.status || "").toLowerCase();
+  const paidAmount = Number(payment?.amount);
+  const paidCurrency = String(payment?.currency || "").toUpperCase();
+  const statusOk = status === "captured" || (allowAuthorized && status === "authorized");
 
-  if (status !== "captured") {
-    const err = new Error(`Payment status is "${status}", expected "captured"`);
+  if (!statusOk) {
+    const err = new Error(`Payment status is "${status || "unknown"}", expected "captured"`);
     err.status = 400;
     err.code = "PAYMENT_NOT_CAPTURED";
     err.payment = payment;
-    throw err;
+    return err;
   }
   if (paidCurrency !== expectedCurrency) {
     const err = new Error(`Payment currency mismatch (got ${paidCurrency}, expected ${expectedCurrency})`);
     err.status = 400;
     err.code = "CURRENCY_MISMATCH";
     err.payment = payment;
-    throw err;
+    return err;
   }
   if (paidAmount !== expectedPaise) {
     const err = new Error(
@@ -223,28 +229,118 @@ async function fetchAndConfirmPayment(razorpay_payment_id, appOrder) {
     err.status = 400;
     err.code = "AMOUNT_MISMATCH";
     err.payment = payment;
-    throw err;
+    return err;
   }
-  if (appOrder.razorpay_order_id && payment.order_id && payment.order_id !== appOrder.razorpay_order_id) {
+  if (appOrder.razorpay_order_id && payment?.order_id && payment.order_id !== appOrder.razorpay_order_id) {
     const err = new Error("Payment does not belong to this Razorpay order");
     err.status = 400;
     err.code = "ORDER_ID_MISMATCH";
     err.payment = payment;
-    throw err;
+    return err;
   }
+  return null;
+}
 
+function toPaymentDetails(payment) {
   return {
     id: payment.id,
     order_id: payment.order_id || null,
-    amount: paidAmount,
-    currency: paidCurrency,
-    status,
+    amount: Number(payment.amount),
+    currency: String(payment.currency || "").toUpperCase(),
+    status: paymentStatus(payment),
     method: payment.method || null,
     email: payment.email || null,
     contact: payment.contact || null,
     captured_at: payment.captured_at || null,
     raw: payment,
   };
+}
+
+async function fetchPaymentById(client, razorpay_payment_id) {
+  try {
+    return await client.payments.fetch(razorpay_payment_id);
+  } catch (err) {
+    throw wrapRazorpayError(err, "Could not fetch payment from Razorpay", "RAZORPAY_FETCH_FAILED");
+  }
+}
+
+/** Manual-capture accounts (and UPI) leave a successful charge as "authorized". */
+async function captureIfAuthorized(client, payment) {
+  if (paymentStatus(payment) !== "authorized") return payment;
+  try {
+    const captured = await client.payments.capture(payment.id, Number(payment.amount), payment.currency);
+    if (captured && paymentStatus(captured) === "captured") return captured;
+  } catch (err) {
+    const description = String(err?.error?.description || err.message || "");
+    const refetched = await fetchPaymentById(client, payment.id).catch(() => null);
+    if (refetched && paymentStatus(refetched) === "captured") return refetched;
+    if (!/already been captured/i.test(description)) {
+      throw wrapRazorpayError(err, "Could not capture authorized payment", "PAYMENT_CAPTURE_FAILED");
+    }
+  }
+  return fetchPaymentById(client, payment.id);
+}
+
+/**
+ * Second independent check: fetch payment from Razorpay and confirm
+ * status/amount/currency against our order (never trust client alone).
+ * An authorized payment that matches the order is captured here, then approved.
+ */
+async function fetchAndConfirmPayment(razorpay_payment_id, appOrder) {
+  const client = getRazorpayClient();
+  let payment = await fetchPaymentById(client, razorpay_payment_id);
+  const beforeCapture = paymentMismatch(payment, appOrder, { allowAuthorized: true });
+  if (beforeCapture) throw beforeCapture;
+
+  payment = await captureIfAuthorized(client, payment);
+  const afterCapture = paymentMismatch(payment, appOrder, { allowAuthorized: false });
+  if (afterCapture) throw afterCapture;
+  return toPaymentDetails(payment);
+}
+
+const OPEN_PAYMENT_STATUSES = new Set(["created", "pending", "authenticated"]);
+
+/**
+ * Look up the Razorpay order itself. Used when Checkout closes without a
+ * success callback — common after UPI app-switch — but the charge succeeded.
+ * payment is null when nothing captured/authorized is visible yet.
+ * inFlight means Razorpay still has a payment that can succeed, so the order
+ * must not be marked failed.
+ */
+async function reconcileOrderPayment(appOrder, { attempts = 1, delayMs = 1000 } = {}) {
+  if (!appOrder?.razorpay_order_id) return { payment: null, inFlight: false };
+  const client = getRazorpayClient();
+  const tries = Math.max(1, Number(attempts) || 1);
+  let lastFetchError = null;
+  let sawInFlight = false;
+
+  for (let attempt = 0; attempt < tries; attempt += 1) {
+    if (attempt > 0 && delayMs > 0) await sleep(delayMs);
+
+    let collection;
+    try {
+      collection = await client.orders.fetchPayments(appOrder.razorpay_order_id);
+      lastFetchError = null;
+    } catch (err) {
+      lastFetchError = wrapRazorpayError(err, "Could not fetch Razorpay order payments", "RAZORPAY_FETCH_FAILED");
+      if (lastFetchError.status === 401) throw lastFetchError;
+      continue;
+    }
+
+    const items = Array.isArray(collection?.items) ? collection.items : [];
+    const settled = items.filter((item) => paymentStatus(item) === "captured" || paymentStatus(item) === "authorized");
+    if (items.some((item) => OPEN_PAYMENT_STATUSES.has(paymentStatus(item)))) {
+      sawInFlight = true;
+    }
+    if (!settled.length) continue;
+
+    const match = settled.find((item) => paymentStatus(item) === "captured") || settled[0];
+    const payment = await fetchAndConfirmPayment(match.id, appOrder);
+    return { payment, inFlight: false };
+  }
+
+  if (lastFetchError) throw lastFetchError;
+  return { payment: null, inFlight: sawInFlight };
 }
 
 /** Fields safe to return to customers (never leak HMAC signature). */
@@ -317,6 +413,22 @@ function capturedPaymentMatchesOrder(paymentEntity, order) {
     && paidCurrency === expectedCurrency;
 }
 
+/** Captured or authorized payment whose amount and currency match the order. */
+function settledPaymentMatchesOrder(paymentEntity, order) {
+  const status = String(paymentEntity?.status || "").toLowerCase();
+  if (status !== "captured" && status !== "authorized") return false;
+  const paidAmount = Number(paymentEntity?.amount);
+  const paidCurrency = String(paymentEntity?.currency || "").toUpperCase();
+  const expectedPaise = amountToPaise(order?.amount);
+  const expectedCurrency = String(order?.currency || "INR").toUpperCase();
+  if (!Number.isFinite(paidAmount) || paidAmount !== expectedPaise) return false;
+  if (paidCurrency !== expectedCurrency) return false;
+  if (order?.razorpay_order_id && paymentEntity?.order_id && paymentEntity.order_id !== order.razorpay_order_id) {
+    return false;
+  }
+  return true;
+}
+
 module.exports = {
   PAYMENT_METHODS,
   SECRET_SETTINGS_KEYS,
@@ -334,8 +446,10 @@ module.exports = {
   verifyCheckoutSignature,
   verifyWebhookSignature,
   fetchAndConfirmPayment,
+  reconcileOrderPayment,
   toPublicOrderPayment,
   stripOrderSecrets,
   toPublicTrackingOrder,
   capturedPaymentMatchesOrder,
+  settledPaymentMatchesOrder,
 };

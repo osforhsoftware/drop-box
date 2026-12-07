@@ -113,6 +113,29 @@ describe("razorpayPayments", () => {
       amount: 29900,
       currency: "INR",
     }, order), false);
+
+    const { settledPaymentMatchesOrder } = require("./razorpayPayments");
+    assert.equal(settledPaymentMatchesOrder({
+      status: "authorized",
+      amount: 29900,
+      currency: "INR",
+      order_id: "order_ABC",
+    }, { ...order, razorpay_order_id: "order_ABC" }), true);
+    assert.equal(settledPaymentMatchesOrder({
+      status: "captured",
+      amount: 29900,
+      currency: "INR",
+    }, order), true);
+    assert.equal(settledPaymentMatchesOrder({
+      status: "failed",
+      amount: 29900,
+      currency: "INR",
+    }, order), false);
+    assert.equal(settledPaymentMatchesOrder({
+      status: "authorized",
+      amount: 100,
+      currency: "INR",
+    }, order), false);
   });
 
   it("verifies webhook signatures", () => {

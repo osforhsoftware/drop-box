@@ -146,9 +146,11 @@ const {
   verifyCheckoutSignature,
   verifyWebhookSignature,
   fetchAndConfirmPayment,
+  reconcileOrderPayment,
   stripOrderSecrets,
   toPublicTrackingOrder,
   capturedPaymentMatchesOrder,
+  settledPaymentMatchesOrder,
   getRazorpayKeyId,
   amountToPaise,
 } = require("./lib/razorpayPayments");
@@ -1382,6 +1384,50 @@ function logPaymentVerifyFailure(orderId, reason, extra = {}) {
       ...extra,
     })
   );
+}
+
+/** Confirm a Razorpay charge on our order. Failed/cancelled flags are cleared. */
+async function markOrderPaymentApproved(order, fields) {
+  const verifiedAt = nowIso();
+  await db.collection("orders").updateOne(
+    { order_id: order.order_id, payment_status: { $ne: "approved" } },
+    {
+      $set: {
+        payment_method: "razorpay",
+        payment_status: "approved",
+        delivery_status: "payment_approved",
+        payment_verified_at: verifiedAt,
+        updated_at: verifiedAt,
+        ...fields,
+      },
+      $unset: { payment_failure_reason: "" },
+    }
+  );
+}
+
+/**
+ * Checkout often closes after a successful UPI payment without calling the
+ * success handler. Ask Razorpay whether this order was actually paid before
+ * we record a failure. Returns the confirmed payment, or null if unpaid.
+ */
+async function recoverPaidOrder(order, via, options = { attempts: 4, delayMs: 1000 }) {
+  if (!order?.razorpay_order_id || !isRazorpayConfigured()) {
+    return { payment: null, inFlight: false };
+  }
+  const result = await reconcileOrderPayment(order, options);
+  if (!result?.payment) {
+    return { payment: null, inFlight: Boolean(result?.inFlight) };
+  }
+  const paymentDetails = result.payment;
+  await markOrderPaymentApproved(order, {
+    razorpay_order_id: paymentDetails.order_id || order.razorpay_order_id,
+    razorpay_payment_id: paymentDetails.id,
+    razorpay_method: paymentDetails.method || null,
+    razorpay_amount_paise: paymentDetails.amount,
+    razorpay_currency: paymentDetails.currency,
+    payment_verified_via: via,
+  });
+  return { payment: paymentDetails, inFlight: false };
 }
 
 
@@ -4872,25 +4918,17 @@ api.post("/orders/:order_id/verify-payment", verifyPaymentRateLimiter, getCurren
   }
 
   const verifiedAt = nowIso();
-  await db.collection("orders").updateOne(
-    { order_id: order.order_id, payment_status: { $ne: "approved" } },
-    {
-      $set: {
-        payment_method: "razorpay",
-        razorpay_order_id,
-        razorpay_payment_id,
-        razorpay_signature,
-        razorpay_method: paymentDetails.method,
-        razorpay_amount_paise: paymentDetails.amount,
-        razorpay_currency: paymentDetails.currency,
-        payment_status: "approved",
-        delivery_status: "payment_approved",
-        payment_verified_at: verifiedAt,
-        payment_verified_via: "checkout_callback",
-        updated_at: verifiedAt,
-      },
-    }
-  );
+  await markOrderPaymentApproved(order, {
+    razorpay_order_id,
+    razorpay_payment_id,
+    razorpay_signature,
+    razorpay_method: paymentDetails.method,
+    razorpay_amount_paise: paymentDetails.amount,
+    razorpay_currency: paymentDetails.currency,
+    payment_verified_via: "checkout_callback",
+    payment_verified_at: verifiedAt,
+    updated_at: verifiedAt,
+  });
 
   // Never return razorpay_signature (or any secret) to the client
   res.json({
@@ -4899,6 +4937,59 @@ api.post("/orders/:order_id/verify-payment", verifyPaymentRateLimiter, getCurren
     payment_status: "approved",
     razorpay_payment_id,
   });
+});
+
+api.post("/orders/:order_id/reconcile-payment", verifyPaymentRateLimiter, getCurrentUser, async (req, res) => {
+  if (!isValidOrderId(req.params.order_id)) {
+    return res.status(400).json({ detail: "Invalid order ID" });
+  }
+
+  const order = await db.collection("orders").findOne({ order_id: req.params.order_id });
+  const accessErr = await assertOrderAccess(req, order);
+  if (accessErr) return res.status(accessErr.status).json({ detail: accessErr.detail });
+
+  if (order.payment_status === "approved") {
+    return res.json({
+      paid: true,
+      order_id: order.order_id,
+      payment_status: "approved",
+      razorpay_payment_id: order.razorpay_payment_id || null,
+    });
+  }
+
+  if (!order.razorpay_order_id) {
+    return res.json({ paid: false, order_id: order.order_id, payment_status: order.payment_status });
+  }
+  if (!isRazorpayConfigured()) {
+    return res.status(503).json({ detail: "Razorpay is not configured on the server" });
+  }
+
+  try {
+    const requested = Number(req.body?.attempts);
+    const attempts = Number.isFinite(requested) ? Math.min(3, Math.max(1, requested)) : 3;
+    const recovered = await recoverPaidOrder(order, "reconcile", { attempts, delayMs: 1000 });
+    if (!recovered.payment) {
+      return res.json({
+        paid: false,
+        confirming: recovered.inFlight,
+        order_id: order.order_id,
+        payment_status: order.payment_status,
+      });
+    }
+    return res.json({
+      paid: true,
+      order_id: order.order_id,
+      payment_status: "approved",
+      razorpay_payment_id: recovered.payment.id,
+    });
+  } catch (err) {
+    logPaymentVerifyFailure(order.order_id, err.code || "reconcile_failed", {
+      detail: err.message,
+    });
+    return res.status(err.status || 502).json({
+      detail: err.message || "Could not confirm payment with Razorpay. If money was deducted, do not pay again.",
+    });
+  }
 });
 
 api.post("/orders/:order_id/report-payment", getCurrentUser, async (req, res) => {
@@ -4917,6 +5008,37 @@ api.post("/orders/:order_id/report-payment", getCurrentUser, async (req, res) =>
       order_id: order.order_id,
       payment_status: "approved",
     });
+  }
+
+  if (order.razorpay_order_id && isRazorpayConfigured()) {
+    try {
+      const recovered = await recoverPaidOrder(order, "reconcile", { attempts: 6, delayMs: 1000 });
+      if (recovered.payment) {
+        return res.json({
+          ok: true,
+          recovered: true,
+          order_id: order.order_id,
+          payment_status: "approved",
+          razorpay_payment_id: recovered.payment.id,
+        });
+      }
+      if (recovered.inFlight) {
+        return res.json({
+          ok: true,
+          confirming: true,
+          order_id: order.order_id,
+          payment_status: order.payment_status,
+        });
+      }
+    } catch (err) {
+      logPaymentVerifyFailure(order.order_id, err.code || "reconcile_failed", {
+        detail: err.message,
+        outcome: req.body?.outcome || null,
+      });
+      return res.status(err.status || 502).json({
+        detail: err.message || "Could not confirm payment with Razorpay. If money was deducted, do not pay again.",
+      });
+    }
   }
 
   const outcome = String(req.body?.outcome || "").toLowerCase();
@@ -5004,10 +5126,15 @@ api.post("/webhooks/razorpay", async (req, res) => {
     order = await db.collection("orders").findOne({ order_id: notesOrderId });
   }
 
-  if (eventName === "payment.captured" && order && order.payment_status !== "approved") {
+  if ((eventName === "payment.captured" || eventName === "payment.authorized") && order && order.payment_status !== "approved") {
     const paidAmount = Number(paymentEntity?.amount);
     const paidCurrency = String(paymentEntity?.currency || "").toUpperCase();
-    const matches = capturedPaymentMatchesOrder(paymentEntity, order);
+    const matches = eventName === "payment.authorized"
+      ? settledPaymentMatchesOrder(paymentEntity, {
+        ...order,
+        razorpay_order_id: razorpayOrderId || order.razorpay_order_id,
+      })
+      : capturedPaymentMatchesOrder(paymentEntity, order);
 
     if (!matches) {
       console.warn(
@@ -5021,8 +5148,56 @@ api.post("/webhooks/razorpay", async (req, res) => {
           timestamp: nowIso(),
         })
       );
+    } else if (eventName === "payment.authorized") {
+      try {
+        const confirmed = await fetchAndConfirmPayment(razorpayPaymentId, {
+          ...order,
+          razorpay_order_id: razorpayOrderId || order.razorpay_order_id,
+        });
+        await markOrderPaymentApproved(order, {
+          razorpay_order_id: confirmed.order_id || razorpayOrderId || order.razorpay_order_id,
+          razorpay_payment_id: confirmed.id || razorpayPaymentId,
+          razorpay_method: confirmed.method || paymentEntity?.method || null,
+          razorpay_amount_paise: confirmed.amount,
+          razorpay_currency: confirmed.currency,
+          payment_verified_via: "webhook",
+        });
+      } catch (err) {
+        console.error("Razorpay authorized payment confirm failed:", err.message);
+        return res.status(err.status || 502).json({ detail: err.message || "Could not confirm authorized payment" });
+      }
     } else {
       const verifiedAt = nowIso();
+      await markOrderPaymentApproved(order, {
+        razorpay_order_id: razorpayOrderId || order.razorpay_order_id,
+        razorpay_payment_id: razorpayPaymentId || order.razorpay_payment_id,
+        razorpay_method: paymentEntity?.method || order.razorpay_method || null,
+        razorpay_amount_paise: Number.isFinite(paidAmount) ? paidAmount : amountToPaise(order.amount),
+        razorpay_currency: paidCurrency || order.currency || "INR",
+        payment_verified_via: "webhook",
+        payment_verified_at: verifiedAt,
+        updated_at: verifiedAt,
+      });
+    }
+  } else if (eventName === "payment.failed" && order && order.payment_status !== "approved") {
+    let recovered = null;
+    let uncertain = false;
+    if (order.razorpay_order_id && isRazorpayConfigured()) {
+      try {
+        recovered = await recoverPaidOrder(order, "webhook", { attempts: 2, delayMs: 500 });
+      } catch (err) {
+        uncertain = true;
+        console.warn(
+          JSON.stringify({
+            type: "razorpay_webhook_reconcile_failed",
+            order_id: order.order_id,
+            detail: err.message,
+            timestamp: nowIso(),
+          })
+        );
+      }
+    }
+    if (!recovered?.payment && !uncertain && !recovered?.inFlight) {
       await db.collection("orders").updateOne(
         { order_id: order.order_id, payment_status: { $ne: "approved" } },
         {
@@ -5030,33 +5205,14 @@ api.post("/webhooks/razorpay", async (req, res) => {
             payment_method: "razorpay",
             razorpay_order_id: razorpayOrderId || order.razorpay_order_id,
             razorpay_payment_id: razorpayPaymentId || order.razorpay_payment_id,
-            razorpay_method: paymentEntity?.method || order.razorpay_method || null,
-            razorpay_amount_paise: Number.isFinite(paidAmount) ? paidAmount : amountToPaise(order.amount),
-            razorpay_currency: paidCurrency || order.currency || "INR",
-            payment_status: "approved",
-            delivery_status: "payment_approved",
-            payment_verified_at: verifiedAt,
-            payment_verified_via: "webhook",
-            updated_at: verifiedAt,
+            payment_status: "failed",
+            payment_failure_reason: paymentEntity?.error_description || paymentEntity?.error_code || "payment_failed",
+            payment_failed_at: nowIso(),
+            updated_at: nowIso(),
           },
         }
       );
     }
-  } else if (eventName === "payment.failed" && order && order.payment_status !== "approved") {
-    await db.collection("orders").updateOne(
-      { order_id: order.order_id, payment_status: { $ne: "approved" } },
-      {
-        $set: {
-          payment_method: "razorpay",
-          razorpay_order_id: razorpayOrderId || order.razorpay_order_id,
-          razorpay_payment_id: razorpayPaymentId || order.razorpay_payment_id,
-          payment_status: "failed",
-          payment_failure_reason: paymentEntity?.error_description || paymentEntity?.error_code || "payment_failed",
-          payment_failed_at: nowIso(),
-          updated_at: nowIso(),
-        },
-      }
-    );
   }
 
   await events.insertOne({
