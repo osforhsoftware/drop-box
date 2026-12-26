@@ -187,7 +187,7 @@ export const POLICY_PAGES = {
     path: "/shipping",
     title: "Shipping Policy",
     eyebrow: "Legal",
-    lastUpdated: LAST_UPDATED,
+    lastUpdated: "December 26, 2026",
     intro: `${COMPANY_NAME} ships custom phone cases across India. Below is everything you need to know about fulfillment, fees, and delivery timelines.`,
     sections: [
       {
@@ -202,14 +202,14 @@ export const POLICY_PAGES = {
         heading: "Processing time",
         body: [
           SHIPPING_INFO.fulfillment,
-          "Custom orders may require additional time for design approval and mockup confirmation before printing.",
+          SHIPPING_INFO.processingNote,
         ],
       },
       {
-        heading: "Delivery timeline",
+        heading: "Delivery time",
         body: [
           SHIPPING_INFO.deliveryNote,
-          "Delivery times may vary for remote pin codes, festivals, or courier delays beyond our control.",
+          SHIPPING_INFO.deliveryVariance,
           "You will receive tracking information once your order is dispatched.",
         ],
       },
@@ -250,7 +250,7 @@ export const FAQ_ITEMS = [
   },
   {
     question: "How long does shipping take?",
-    answer: `${SHIPPING_INFO.deliveryNote} ${SHIPPING_INFO.feeNote}`,
+    answer: `${SHIPPING_INFO.fulfillment} ${SHIPPING_INFO.processingNote}. ${SHIPPING_INFO.deliveryNote} ${SHIPPING_INFO.deliveryVariance} ${SHIPPING_INFO.feeNote}`,
   },
   {
     question: "Can I track my order?",

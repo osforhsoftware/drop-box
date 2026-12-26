@@ -210,7 +210,7 @@ export default function AdminSettings() {
             ))}
           </div>
           <p className="text-xs text-white/40">
-            When this is on, brand logos, phone photos, shop images, hero slides, popups, payment screenshots, and gallery photos are saved as WebP. Customer artwork, the case preview, and case overlay templates are not compressed. Defaults match <span className="font-mono">IMAGE_MAX_WIDTH</span>, <span className="font-mono">IMAGE_TARGET_KB</span>, and <span className="font-mono">IMAGE_WEBP_QUALITY</span> until you save here.
+            When this is on, brand logos, phone photos, shop images, hero slides, payment screenshots, and gallery photos are saved as WebP. Customer artwork, the case preview, and case overlay templates are not compressed. Defaults match <span className="font-mono">IMAGE_MAX_WIDTH</span>, <span className="font-mono">IMAGE_TARGET_KB</span>, and <span className="font-mono">IMAGE_WEBP_QUALITY</span> until you save here.
           </p>
         </section>
 

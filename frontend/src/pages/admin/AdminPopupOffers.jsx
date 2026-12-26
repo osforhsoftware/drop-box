@@ -1,61 +1,51 @@
-import { useEffect, useRef, useState } from "react";
-import { api, resolveMediaUrl } from "../../lib/api";
-import { Plus, Trash2, Pencil, X, Upload, ImageIcon } from "lucide-react";
-
-const EMPTY_FORM = {
-  title: "",
-  link_url: "",
-  starts_at: "",
-  ends_at: "",
-  enabled: true,
-};
-
-const RECOMMENDED_SIZE = "800 × 1000 px";
+import { useEffect, useMemo, useState } from "react";
+import { api } from "../../lib/api";
+import { Plus, Trash2, Pencil, X } from "lucide-react";
+import OfferPopupCard from "../../components/OfferPopupCard";
+import {
+  POPUP_BG_PRESETS,
+  POPUP_PATTERNS,
+  emptyPopupForm,
+  formFromOffer,
+  offerFromApi,
+  payloadFromForm,
+} from "../../lib/popupOffer";
 
 export default function AdminPopupOffers() {
   const [offers, setOffers] = useState([]);
   const [showForm, setShowForm] = useState(false);
   const [editing, setEditing] = useState(null);
-  const [form, setForm] = useState(EMPTY_FORM);
-  const [file, setFile] = useState(null);
-  const [preview, setPreview] = useState(null);
+  const [form, setForm] = useState(emptyPopupForm);
   const [err, setErr] = useState("");
   const [saving, setSaving] = useState(false);
-  const fileRef = useRef(null);
 
-  const load = () => api.get("/admin/popup-offers").then((r) => setOffers(r.data));
+  const load = () => api.get("/admin/popup-offers").then((r) => setOffers(r.data || []));
   useEffect(() => { load(); }, []);
 
-  useEffect(() => {
-    if (!file) {
-      if (!editing) setPreview(null);
-      return;
-    }
-    const url = URL.createObjectURL(file);
-    setPreview(url);
-    return () => URL.revokeObjectURL(url);
-  }, [file, editing]);
+  const previewOffer = useMemo(() => offerFromApi({
+    title: form.title,
+    link_url: form.linkUrl,
+    brand_label: form.brandLabel,
+    badge_text: form.badgeText,
+    headline: form.headline,
+    description: form.description,
+    promo_code: form.promoCode,
+    offer_note: form.offerNote,
+    button_text: form.buttonText,
+    bg_color: form.bgColor,
+    bg_pattern: form.bgPattern,
+  }), [form]);
 
   const openCreate = () => {
     setEditing(null);
-    setForm(EMPTY_FORM);
-    setFile(null);
-    setPreview(null);
+    setForm(emptyPopupForm());
     setErr("");
     setShowForm(true);
   };
 
-  const openEdit = (o) => {
-    setEditing(o);
-    setForm({
-      title: o.title,
-      link_url: o.link_url || "",
-      starts_at: o.starts_at ? o.starts_at.slice(0, 10) : "",
-      ends_at: o.ends_at ? o.ends_at.slice(0, 10) : "",
-      enabled: o.enabled,
-    });
-    setFile(null);
-    setPreview(resolveMediaUrl(o.image_url));
+  const openEdit = (offer) => {
+    setEditing(offer);
+    setForm(formFromOffer(offer));
     setErr("");
     setShowForm(true);
   };
@@ -63,47 +53,22 @@ export default function AdminPopupOffers() {
   const closeForm = () => {
     setShowForm(false);
     setEditing(null);
-    setForm(EMPTY_FORM);
-    setFile(null);
-    setPreview(null);
+    setForm(emptyPopupForm());
     setErr("");
-    if (fileRef.current) fileRef.current.value = "";
   };
 
-  const set = (k, v) => setForm({ ...form, [k]: v });
-
-  const onFileChange = (e) => {
-    const f = e.target.files?.[0];
-    if (f) setFile(f);
-  };
+  const set = (key, value) => setForm({ ...form, [key]: value });
 
   const submit = async (e) => {
     e.preventDefault();
     setErr("");
-    if (!editing && !file) {
-      setErr("Please upload an image");
-      return;
-    }
     setSaving(true);
-    const fd = new FormData();
-    fd.append("title", form.title.trim());
-    fd.append("link_url", form.link_url.trim());
-    fd.append("enabled", String(form.enabled));
-    if (form.starts_at) fd.append("starts_at", new Date(`${form.starts_at}T00:00:00`).toISOString());
-    else fd.append("starts_at", "");
-    if (form.ends_at) fd.append("ends_at", new Date(`${form.ends_at}T23:59:59`).toISOString());
-    else fd.append("ends_at", "");
-    if (file) fd.append("file", file);
-
     try {
+      const payload = payloadFromForm(form);
       if (editing) {
-        await api.patch(`/admin/popup-offers/${editing.id}`, fd, {
-          headers: { "Content-Type": "multipart/form-data" },
-        });
+        await api.patch(`/admin/popup-offers/${editing.id}`, payload);
       } else {
-        await api.post("/admin/popup-offers", fd, {
-          headers: { "Content-Type": "multipart/form-data" },
-        });
+        await api.post("/admin/popup-offers", payload);
       }
       closeForm();
       load();
@@ -114,15 +79,15 @@ export default function AdminPopupOffers() {
     }
   };
 
-  const toggleEnabled = async (o) => {
-    await api.patch(`/admin/popup-offers/${o.id}`, { enabled: !o.enabled });
+  const toggleEnabled = async (offer) => {
+    await api.patch(`/admin/popup-offers/${offer.id}`, { enabled: !offer.enabled });
     load();
   };
 
-  const del = async (o) => {
-    if (!confirm(`Delete popup offer "${o.title}"?`)) return;
+  const del = async (offer) => {
+    if (!confirm(`Delete popup offer "${offer.title}"?`)) return;
     try {
-      await api.delete(`/admin/popup-offers/${o.id}`);
+      await api.delete(`/admin/popup-offers/${offer.id}`);
       load();
     } catch (e) {
       alert(e.response?.data?.detail || "Delete failed");
@@ -141,7 +106,7 @@ export default function AdminPopupOffers() {
           <div className="label-eyebrow">Marketing</div>
           <h1 className="font-display text-3xl mt-2">Popup Offers</h1>
           <p className="text-sm text-white/50 mt-2 max-w-xl">
-            Promotional image shown on the homepage. Recommended size: {RECOMMENDED_SIZE} (4:5 portrait).
+            Code-rendered homepage popup with a copyable promo code. Schedule and enable it like before.
           </p>
         </div>
         <button data-testid="add-popup-offer" onClick={openCreate} className="btn-primary flex items-center gap-2">
@@ -150,11 +115,12 @@ export default function AdminPopupOffers() {
       </div>
 
       <div className="glass rounded-xl overflow-x-auto mt-6">
-        <table className="w-full text-sm min-w-[640px]">
+        <table className="w-full text-sm min-w-[720px]">
           <thead className="text-left text-white/50 border-b border-white/[0.06]">
             <tr>
-              <th className="p-3">Preview</th>
+              <th className="p-3">Headline</th>
               <th className="p-3">Title</th>
+              <th className="p-3">Promo</th>
               <th className="p-3">Link</th>
               <th className="p-3">Schedule</th>
               <th className="p-3">Status</th>
@@ -162,44 +128,42 @@ export default function AdminPopupOffers() {
             </tr>
           </thead>
           <tbody>
-            {offers.map((o) => (
-              <tr key={o.id} className="border-b border-white/[0.04] hover:bg-white/[0.02]">
-                <td className="p-3">
-                  <img
-                    src={resolveMediaUrl(o.image_url)}
-                    alt={o.title}
-                    className="w-12 h-14 object-cover rounded-md border border-white/10"
-                  />
-                </td>
-                <td className="p-3 font-medium">{o.title}</td>
-                <td className="p-3 text-white/60 font-mono text-xs max-w-[140px] truncate">
-                  {o.link_url || "—"}
-                </td>
-                <td className="p-3 text-white/60 text-xs">
-                  {fmtDate(o.starts_at)} → {fmtDate(o.ends_at)}
-                </td>
-                <td className="p-3">
-                  <button
-                    onClick={() => toggleEnabled(o)}
-                    className={`px-2 py-1 rounded-md text-xs border ${o.enabled ? "border-emerald-500/40 text-emerald-400" : "border-white/10 text-white/40"}`}
-                  >
-                    {o.enabled ? "Active" : "Disabled"}
-                  </button>
-                </td>
-                <td className="p-3">
-                  <div className="flex items-center gap-2">
-                    <button onClick={() => openEdit(o)} className="text-white/60 hover:text-white">
-                      <Pencil className="w-4 h-4" />
+            {offers.map((offer) => {
+              const item = offerFromApi(offer);
+              return (
+                <tr key={offer.id} className="border-b border-white/[0.04] hover:bg-white/[0.02]">
+                  <td className="p-3 font-medium">{item.headline}</td>
+                  <td className="p-3 text-white/70">{item.title}</td>
+                  <td className="p-3 font-mono text-xs text-brand">{item.promoCode || "—"}</td>
+                  <td className="p-3 text-white/60 font-mono text-xs max-w-[140px] truncate">
+                    {item.linkUrl || "—"}
+                  </td>
+                  <td className="p-3 text-white/60 text-xs">
+                    {fmtDate(offer.starts_at)} → {fmtDate(offer.ends_at)}
+                  </td>
+                  <td className="p-3">
+                    <button
+                      onClick={() => toggleEnabled(offer)}
+                      className={`px-2 py-1 rounded-md text-xs border ${offer.enabled ? "border-emerald-500/40 text-emerald-400" : "border-white/10 text-white/40"}`}
+                    >
+                      {offer.enabled ? "Active" : "Disabled"}
                     </button>
-                    <button onClick={() => del(o)} className="text-white/40 hover:text-red-400">
-                      <Trash2 className="w-4 h-4" />
-                    </button>
-                  </div>
-                </td>
-              </tr>
-            ))}
+                  </td>
+                  <td className="p-3">
+                    <div className="flex items-center gap-2">
+                      <button onClick={() => openEdit(offer)} className="text-white/60 hover:text-white">
+                        <Pencil className="w-4 h-4" />
+                      </button>
+                      <button onClick={() => del(offer)} className="text-white/40 hover:text-red-400">
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    </div>
+                  </td>
+                </tr>
+              );
+            })}
             {offers.length === 0 && (
-              <tr><td colSpan={6} className="p-8 text-center text-white/40">No popup offers yet.</td></tr>
+              <tr><td colSpan={7} className="p-8 text-center text-white/40">No popup offers yet.</td></tr>
             )}
           </tbody>
         </table>
@@ -211,64 +175,103 @@ export default function AdminPopupOffers() {
             data-testid="popup-offer-form"
             onClick={(e) => e.stopPropagation()}
             onSubmit={submit}
-            className="glass rounded-2xl p-6 w-full max-w-md space-y-4 my-8"
+            className="glass rounded-2xl p-6 w-full max-w-5xl my-8"
           >
-            <div className="flex items-center justify-between">
+            <div className="flex items-center justify-between mb-5">
               <h2 className="font-display text-xl">{editing ? "Edit popup offer" : "New popup offer"}</h2>
               <button type="button" onClick={closeForm} className="text-white/50 hover:text-white">
                 <X className="w-5 h-5" />
               </button>
             </div>
 
-            <Field label="Title" value={form.title} onChange={(v) => set("title", v)} placeholder="Summer Sale" required />
+            <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_320px]">
+              <div className="space-y-4">
+                <Field label="Title" value={form.title} onChange={(v) => set("title", v)} placeholder="First purchase offer" required />
+                <div className="grid gap-4 sm:grid-cols-2">
+                  <Field label="Brand label" value={form.brandLabel} onChange={(v) => set("brandLabel", v)} placeholder="CASEBOX." />
+                  <Field label="Badge text" value={form.badgeText} onChange={(v) => set("badgeText", v)} placeholder="FIRST PURCHASE OFFER" />
+                </div>
+                <Field label="Headline" value={form.headline} onChange={(v) => set("headline", v)} placeholder="Welcome to CASEBOX" />
+                <TextArea label="Description" value={form.description} onChange={(v) => set("description", v)} placeholder="Short muted description" />
+                <div className="grid gap-4 sm:grid-cols-2">
+                  <Field label="Promo code" value={form.promoCode} onChange={(v) => set("promoCode", v.toUpperCase())} placeholder="FST20" />
+                  <Field label="Button text" value={form.buttonText} onChange={(v) => set("buttonText", v)} placeholder="SHOP THE COLLECTION" />
+                </div>
+                <Field label="Offer note" value={form.offerNote} onChange={(v) => set("offerNote", v)} placeholder="Use this code on your first order • Free Shipping" />
+                <Field label="Link URL (optional)" value={form.linkUrl} onChange={(v) => set("linkUrl", v)} placeholder="/customize" />
 
-            <div>
-              <label className="label-eyebrow block mb-2">Popup image {!editing && "*"}</label>
-              <div className="rounded-xl border border-dashed border-white/20 p-4 text-center">
-                {preview ? (
-                  <img src={preview} alt="Preview" className="mx-auto max-h-48 w-auto rounded-lg object-contain" />
-                ) : (
-                  <div className="py-8 text-white/40">
-                    <ImageIcon className="w-10 h-10 mx-auto mb-2 opacity-50" />
-                    <div className="text-sm">No image selected</div>
+                <div>
+                  <label className="label-eyebrow block mb-2">Background color</label>
+                  <div className="flex items-center gap-3">
+                    <input
+                      type="color"
+                      value={form.bgColor}
+                      onChange={(e) => set("bgColor", e.target.value)}
+                      className="h-11 w-14 cursor-pointer rounded-lg border border-white/10 bg-transparent p-1"
+                      data-testid="popup-bg-color"
+                      aria-label="Background color"
+                    />
+                    <input
+                      type="text"
+                      value={form.bgColor}
+                      onChange={(e) => set("bgColor", e.target.value)}
+                      placeholder="#0e120d"
+                      className="w-full bg-white/[0.04] border border-white/10 rounded-lg px-4 py-3 font-mono text-sm focus:outline-none focus:ring-1 focus:ring-brand"
+                    />
                   </div>
-                )}
-                <input
-                  ref={fileRef}
-                  type="file"
-                  accept="image/jpeg,image/png,image/webp,image/gif"
-                  onChange={onFileChange}
-                  className="hidden"
-                  id="popup-image-input"
-                />
-                <label
-                  htmlFor="popup-image-input"
-                  className="mt-3 inline-flex items-center gap-2 px-4 py-2 rounded-lg border border-white/10 text-sm text-white/70 hover:text-white hover:border-white/20 cursor-pointer"
-                >
-                  <Upload className="w-4 h-4" />
-                  {preview ? "Replace image" : "Upload image"}
+                  <div className="mt-3 flex flex-wrap gap-2">
+                    {POPUP_BG_PRESETS.map((color) => (
+                      <button
+                        key={color}
+                        type="button"
+                        onClick={() => set("bgColor", color)}
+                        className={`h-8 w-8 rounded-full border ${form.bgColor === color ? "border-brand ring-2 ring-brand/40" : "border-white/20"}`}
+                        style={{ background: color }}
+                        aria-label={`Use background ${color}`}
+                      />
+                    ))}
+                  </div>
+                </div>
+
+                <div>
+                  <label className="label-eyebrow block mb-2">Background pattern</label>
+                  <div className="grid grid-cols-3 gap-2" data-testid="popup-bg-pattern">
+                    {POPUP_PATTERNS.map((pattern) => (
+                      <button
+                        key={pattern.id}
+                        type="button"
+                        onClick={() => set("bgPattern", pattern.id)}
+                        className={`rounded-xl border px-3 py-2 text-xs font-medium ${form.bgPattern === pattern.id ? "border-brand bg-brand/15 text-white" : "border-white/10 text-white/70 hover:border-white/25 hover:text-white"}`}
+                      >
+                        {pattern.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <div className="grid gap-4 sm:grid-cols-2">
+                  <Field label="Start date" type="date" value={form.startsAt} onChange={(v) => set("startsAt", v)} />
+                  <Field label="End date" type="date" value={form.endsAt} onChange={(v) => set("endsAt", v)} />
+                </div>
+
+                <label className="flex items-center gap-3 text-sm">
+                  <input type="checkbox" checked={form.enabled} onChange={(e) => set("enabled", e.target.checked)} className="accent-brand" />
+                  Enabled
                 </label>
+
+                {err && <div className="text-red-400 text-sm">{err}</div>}
+
+                <button type="submit" disabled={saving} className="btn-primary w-full">
+                  {saving ? "Saving…" : editing ? "Save changes" : "Create popup"}
+                </button>
               </div>
-              <p className="mt-2 text-xs text-white/50 leading-relaxed">
-                Recommended image size: <strong className="text-white/70">{RECOMMENDED_SIZE}</strong> (4:5 portrait).
-                Formats: JPG, PNG, or WEBP. Max 12 MB. Image scales down on smaller screens.
-              </p>
+
+              <div>
+                <div className="label-eyebrow mb-3">Live preview</div>
+                <div className="offer-popup-admin-preview">
+                  <OfferPopupCard offer={previewOffer} preview onClose={() => {}} />
+                </div>
+              </div>
             </div>
-
-            <Field label="Link URL (optional)" value={form.link_url} onChange={(v) => set("link_url", v)} placeholder="/customize" />
-            <Field label="Start date" type="date" value={form.starts_at} onChange={(v) => set("starts_at", v)} />
-            <Field label="End date" type="date" value={form.ends_at} onChange={(v) => set("ends_at", v)} />
-
-            <label className="flex items-center gap-3 text-sm">
-              <input type="checkbox" checked={form.enabled} onChange={(e) => set("enabled", e.target.checked)} className="accent-brand" />
-              Enabled
-            </label>
-
-            {err && <div className="text-red-400 text-sm">{err}</div>}
-
-            <button type="submit" disabled={saving} className="btn-primary w-full">
-              {saving ? "Saving…" : editing ? "Save changes" : "Create popup"}
-            </button>
           </form>
         </div>
       )}
@@ -287,6 +290,21 @@ function Field({ label, value, onChange, type = "text", placeholder, required })
         placeholder={placeholder}
         required={required}
         className="w-full bg-white/[0.04] border border-white/10 rounded-lg px-4 py-3 focus:outline-none focus:ring-1 focus:ring-brand"
+      />
+    </div>
+  );
+}
+
+function TextArea({ label, value, onChange, placeholder }) {
+  return (
+    <div>
+      <label className="label-eyebrow block mb-2">{label}</label>
+      <textarea
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        placeholder={placeholder}
+        rows={3}
+        className="w-full bg-white/[0.04] border border-white/10 rounded-lg px-4 py-3 focus:outline-none focus:ring-1 focus:ring-brand resize-y min-h-[88px]"
       />
     </div>
   );

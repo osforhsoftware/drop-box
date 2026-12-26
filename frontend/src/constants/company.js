@@ -49,14 +49,17 @@ export const ACCESSORIES = [
 export const SHIPPING_INFO = {
   coverage: "All Over India",
   fulfillment:
-    "Review available materials via story highlights, place your custom design requests via direct messaging or order forms, and receive proof mockups before printing.",
+    "Orders are processed once the order has been successfully placed and payment has been confirmed.",
+  processingNote: "Processing Time: 1–2 business days",
   /** Flat minimum shipping charge shown across product pages, banners, and cart. */
   feeNote: "Flat ₹80 shipping on all orders across India.",
-  deliveryNote: "Most orders ship within 24–48 hours and arrive in 3–5 business days.",
+  deliveryNote: "Orders are typically delivered within 2–7 business days, depending on the delivery location.",
+  deliveryVariance:
+    "Delivery times may vary based on the destination and circumstances affecting the courier or delivery network.",
   /** Compact banner / feature-bar copy (use instead of hardcoded strings). */
-  bannerNote: "Flat ₹80 · delivered in 3–5 days",
-  shortNote: "Pan-India delivery · 3–5 days",
-  trackedNote: "Tracked shipping in 3–5 days",
+  bannerNote: "Flat ₹80 · delivered in 2–7 days",
+  shortNote: "Pan-India delivery · 2–7 days",
+  trackedNote: "Tracked shipping in 2–7 days",
 };
 
 export const BRAND_AESTHETIC = {

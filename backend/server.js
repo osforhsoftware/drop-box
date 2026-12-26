@@ -137,6 +137,12 @@ const {
   fetchIndiaPostPincode,
 } = require("./lib/indianAddress");
 const {
+  isPopupOfferActive,
+  serializePopupOffer,
+  parsePopupOfferFields,
+  migratePopupOffers,
+} = require("./lib/popupOffers");
+const {
   normalizePaymentMethod,
   toPublicSettings,
   sanitizeSettingsUpdate,
@@ -658,13 +664,6 @@ function validateLinkUrl(url) {
   return { error: "link_url must be a relative path (e.g. /customize) or http(s) URL" };
 }
 
-function isPopupOfferActive(offer, now = new Date()) {
-  if (!offer?.enabled) return false;
-  if (offer.starts_at && new Date(offer.starts_at) > now) return false;
-  if (offer.ends_at && new Date(offer.ends_at) < now) return false;
-  return true;
-}
-
 function popupImagePathFromUrl(imageUrl) {
   if (!imageUrl) return null;
   const match = String(imageUrl).match(/uploads\/popups\/([^/?#]+)/);
@@ -706,21 +705,6 @@ function deleteCatalogImageFile(imageUrl, subdir) {
       /* ignore */
     }
   }
-}
-
-function parsePopupFormFields(body) {
-  const title = String(body.title || "").trim();
-  let linkUrl = null;
-  const linkRaw = body.link_url;
-  if (linkRaw != null && String(linkRaw).trim() !== "") {
-    const v = validateLinkUrl(linkRaw);
-    if (v?.error) return { error: v.error };
-    linkUrl = v;
-  }
-  const enabled = body.enabled === undefined || body.enabled === "true" || body.enabled === true;
-  const starts_at = parseOptionalIso(body.starts_at);
-  const ends_at = parseOptionalIso(body.ends_at);
-  return { title, link_url: linkUrl, enabled, starts_at, ends_at };
 }
 
 function parseBoolField(value) {
@@ -924,14 +908,6 @@ function handleUpload(subdir, { compress = true } = {}) {
       afterDiskUpload(req, res, next);
     });
   };
-}
-
-function optionalPopupUpload(req, res, next) {
-  const ct = req.headers["content-type"] || "";
-  if (ct.includes("multipart/form-data")) {
-    return handleUpload("popups")(req, res, next);
-  }
-  next();
 }
 
 function optionalHeroUpload(req, res, next) {
@@ -2733,7 +2709,7 @@ api.get("/popup-offers/active", async (req, res) => {
     .limit(50)
     .toArray();
   const offer = items.find((o) => isPopupOfferActive(o, now)) || null;
-  res.json({ offer: offer ? withRelativeMedia(offer, ["image_url"]) : null });
+  res.json({ offer: serializePopupOffer(offer) });
 });
 
 api.get("/admin/popup-offers", getCurrentAdmin, async (req, res) => {
@@ -2742,65 +2718,35 @@ api.get("/admin/popup-offers", getCurrentAdmin, async (req, res) => {
     .sort({ created_at: -1 })
     .limit(100)
     .toArray();
-  res.json(items);
+  res.json(items.map((item) => serializePopupOffer(item)));
 });
 
-api.post("/admin/popup-offers", getCurrentAdmin, handleUpload("popups"), async (req, res) => {
-  if (!req.file) return res.status(400).json({ detail: "Image file is required" });
-  const parsed = parsePopupFormFields(req.body);
+api.post("/admin/popup-offers", getCurrentAdmin, async (req, res) => {
+  const parsed = parsePopupOfferFields(req.body);
   if (parsed.error) return res.status(400).json({ detail: parsed.error });
-  if (!parsed.title) return res.status(400).json({ detail: "Title is required" });
 
   const ts = nowIso();
   const item = {
     id: crypto.randomUUID(),
-    title: parsed.title,
-    image_url: publicUrl(`uploads/popups/${req.file.filename}`),
-    link_url: parsed.link_url,
-    enabled: parsed.enabled,
-    starts_at: parsed.starts_at,
-    ends_at: parsed.ends_at,
+    ...parsed.fields,
     created_at: ts,
     updated_at: ts,
   };
   await db.collection("popup_offers").insertOne(item);
-  res.json(item);
+  res.json(serializePopupOffer(item));
 });
 
-api.patch("/admin/popup-offers/:id", getCurrentAdmin, optionalPopupUpload, async (req, res) => {
+api.patch("/admin/popup-offers/:id", getCurrentAdmin, async (req, res) => {
   const existing = await db.collection("popup_offers").findOne({ id: req.params.id });
   if (!existing) return res.status(404).json({ detail: "Popup offer not found" });
 
-  const update = { updated_at: nowIso() };
+  const parsed = parsePopupOfferFields(req.body, { partial: true });
+  if (parsed.error) return res.status(400).json({ detail: parsed.error });
 
-  if (req.body.title != null) {
-    const title = String(req.body.title).trim();
-    if (!title) return res.status(400).json({ detail: "Title is required" });
-    update.title = title;
-  }
-  if (req.body.link_url !== undefined) {
-    const v = validateLinkUrl(req.body.link_url);
-    if (v?.error) return res.status(400).json({ detail: v.error });
-    update.link_url = v;
-  }
-  if (req.body.enabled !== undefined) {
-    update.enabled = parseBoolField(req.body.enabled);
-  }
-  if (req.body.starts_at !== undefined) update.starts_at = parseOptionalIso(req.body.starts_at);
-  if (req.body.ends_at !== undefined) update.ends_at = parseOptionalIso(req.body.ends_at);
-
-  if (req.file) {
-    deletePopupImageFile(existing.image_url);
-    update.image_url = publicUrl(`uploads/popups/${req.file.filename}`);
-  }
-
-  if (Object.keys(update).length === 1) {
-    return res.status(400).json({ detail: "No fields to update" });
-  }
-
+  const update = { ...parsed.fields, updated_at: nowIso() };
   await db.collection("popup_offers").updateOne({ id: req.params.id }, { $set: update });
   const saved = await db.collection("popup_offers").findOne({ id: req.params.id }, { projection: { _id: 0 } });
-  res.json(saved);
+  res.json(serializePopupOffer(saved));
 });
 
 api.delete("/admin/popup-offers/:id", getCurrentAdmin, async (req, res) => {
@@ -5746,6 +5692,9 @@ async function seed() {
   await db.collection("promo_codes").createIndex("code", { unique: true });
   await db.collection("hero_slides").createIndex("id", { unique: true });
   await db.collection("hero_slides").createIndex({ enabled: 1, order: 1 });
+  await db.collection("popup_offers").createIndex("id", { unique: true });
+  const migratedPopups = await migratePopupOffers(db);
+  if (migratedPopups) console.log(`Migrated ${migratedPopups} popup offers to code-rendered fields`);
   const seededHero = await seedDefaultHeroSlides(db, {
     uploadDir: UPLOAD_DIR,
     frontendHeroDir: path.join(ROOT_DIR, "..", "frontend", "public", "images", "hero"),

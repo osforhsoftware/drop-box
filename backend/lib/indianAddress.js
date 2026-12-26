@@ -1,4 +1,7 @@
 const DEFAULT_API_URL = "https://api.postalpincode.in/pincode";
+// Same India Post JSON shape, with a certificate Node will accept.
+// api.postalpincode.in currently fails in Node with CERT_HAS_EXPIRED.
+const FALLBACK_API_URL = "https://searchpincode.in/api/pincode";
 const CACHE_TTL_MS = 24 * 60 * 60 * 1000;
 const MAX_CACHE_ENTRIES = 1000;
 
@@ -94,9 +97,7 @@ function parseIndiaPostResponse(payload, pincode) {
   const normalizedOffices = offices
     .map((office) => ({
       name: clean(office?.Name),
-      city_area: clean(
-        office?.Block || office?.Taluk || office?.Division || office?.Region || office?.Name
-      ),
+      city_area: officeCityArea(office),
     }))
     .filter((office) => office.name);
 
@@ -122,11 +123,70 @@ function parseIndiaPostResponse(payload, pincode) {
   };
 }
 
+function officeCityArea(office) {
+  const block = clean(office?.Block);
+  if (block) return block;
+  const taluk = clean(office?.Taluk);
+  if (taluk) return taluk;
+  const division = clean(office?.Division).replace(/\s+division$/i, "");
+  if (division) return division;
+  const region = clean(office?.Region).replace(/\s+region$/i, "");
+  if (region) return region;
+  return clean(office?.Name);
+}
+
+function lookupUrls({ baseUrl, sources } = {}) {
+  if (Array.isArray(sources) && sources.length) {
+    return sources.map((url) => String(url).replace(/\/$/, ""));
+  }
+  if (baseUrl) return [String(baseUrl).replace(/\/$/, "")];
+  const primary = String(process.env.INDIA_POST_API_URL || DEFAULT_API_URL).replace(/\/$/, "");
+  const fallback = FALLBACK_API_URL.replace(/\/$/, "");
+  return primary === fallback ? [primary] : [primary, fallback];
+}
+
+function failureReason(error) {
+  return error?.cause?.code || error?.code || error?.message || "unknown error";
+}
+
+async function requestPincode(url, pincode, fetchImpl, timeoutMs) {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const response = await fetchImpl(`${url}/${pincode}`, {
+      headers: { Accept: "application/json" },
+      signal: controller.signal,
+    });
+    if (!response.ok) {
+      const error = new Error("India Post service returned an error");
+      error.code = "UPSTREAM_ERROR";
+      throw error;
+    }
+    const value = parseIndiaPostResponse(await response.json(), pincode);
+    if (!value) {
+      const error = new Error("No delivery post office found for this pincode");
+      error.code = "PINCODE_NOT_FOUND";
+      throw error;
+    }
+    return value;
+  } catch (error) {
+    if (error.name === "AbortError") {
+      const timeoutError = new Error("India Post lookup timed out");
+      timeoutError.code = "UPSTREAM_TIMEOUT";
+      throw timeoutError;
+    }
+    throw error;
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
 async function fetchIndiaPostPincode(
   pincode,
   {
     fetchImpl = global.fetch,
-    baseUrl = process.env.INDIA_POST_API_URL || DEFAULT_API_URL,
+    baseUrl,
+    sources,
     timeoutMs = Number(process.env.INDIA_POST_API_TIMEOUT_MS) || 5000,
   } = {}
 ) {
@@ -146,40 +206,33 @@ async function fetchIndiaPostPincode(
     throw error;
   }
 
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), timeoutMs);
-  try {
-    const response = await fetchImpl(`${baseUrl.replace(/\/$/, "")}/${pincode}`, {
-      headers: { Accept: "application/json" },
-      signal: controller.signal,
-    });
-    if (!response.ok) {
-      const error = new Error("India Post service returned an error");
-      error.code = "UPSTREAM_ERROR";
-      throw error;
+  const urls = lookupUrls({ baseUrl, sources });
+  let lastError = null;
+  for (let index = 0; index < urls.length; index += 1) {
+    try {
+      const value = await requestPincode(urls[index], pincode, fetchImpl, timeoutMs);
+      if (lookupCache.size >= MAX_CACHE_ENTRIES) {
+        lookupCache.delete(lookupCache.keys().next().value);
+      }
+      lookupCache.set(pincode, { value, expiresAt: Date.now() + CACHE_TTL_MS });
+      return value;
+    } catch (error) {
+      if (error.code === "PINCODE_NOT_FOUND") throw error;
+      lastError = error;
+      if (index < urls.length - 1) {
+        console.warn(
+          `PIN lookup via ${urls[index]} failed (${failureReason(error)}); trying fallback`
+        );
+      }
     }
-    const value = parseIndiaPostResponse(await response.json(), pincode);
-    if (!value) {
-      const error = new Error("No delivery post office found for this pincode");
-      error.code = "PINCODE_NOT_FOUND";
-      throw error;
-    }
-
-    if (lookupCache.size >= MAX_CACHE_ENTRIES) {
-      lookupCache.delete(lookupCache.keys().next().value);
-    }
-    lookupCache.set(pincode, { value, expiresAt: Date.now() + CACHE_TTL_MS });
-    return value;
-  } catch (error) {
-    if (error.name === "AbortError") {
-      const timeoutError = new Error("India Post lookup timed out");
-      timeoutError.code = "UPSTREAM_TIMEOUT";
-      throw timeoutError;
-    }
-    throw error;
-  } finally {
-    clearTimeout(timeout);
   }
+
+  if (lastError?.code === "UPSTREAM_TIMEOUT") throw lastError;
+  if (lastError?.code) throw lastError;
+  const error = new Error("India Post lookup is unavailable");
+  error.code = "UPSTREAM_ERROR";
+  error.cause = lastError || undefined;
+  throw error;
 }
 
 module.exports = {

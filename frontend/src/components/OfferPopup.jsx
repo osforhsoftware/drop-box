@@ -1,13 +1,15 @@
 import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
-import { Link } from "react-router-dom";
-import { X } from "lucide-react";
-import { api, resolveMediaUrl } from "../lib/api";
+import { useNavigate } from "react-router-dom";
+import { api } from "../lib/api";
 import { safeSessionStorage } from "../lib/storageSafe";
+import { offerFromApi } from "../lib/popupOffer";
+import OfferPopupCard from "./OfferPopupCard";
 
 const DISMISS_PREFIX = "form_popup_dismissed_";
 
 export default function OfferPopup() {
+  const navigate = useNavigate();
   const [offer, setOffer] = useState(null);
   const [visible, setVisible] = useState(false);
 
@@ -17,7 +19,7 @@ export default function OfferPopup() {
         const active = r.data?.offer;
         if (!active) return;
         if (safeSessionStorage.getItem(`${DISMISS_PREFIX}${active.id}`)) return;
-        setOffer(active);
+        setOffer(offerFromApi(active));
         setVisible(true);
       })
       .catch(() => {});
@@ -28,19 +30,32 @@ export default function OfferPopup() {
     setVisible(false);
   };
 
+  useEffect(() => {
+    if (!visible) return undefined;
+    const onKey = (event) => {
+      if (event.key === "Escape") dismiss();
+    };
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    window.addEventListener("keydown", onKey);
+    return () => {
+      document.body.style.overflow = previousOverflow;
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [visible, offer]);
+
   if (!visible || !offer) return null;
 
-  const imgSrc = resolveMediaUrl(offer.image_url);
-  const linkUrl = offer.link_url?.trim() || null;
-  const isExternal = linkUrl && /^https?:\/\//i.test(linkUrl);
+  const linkUrl = offer.linkUrl?.trim() || "/shop";
+  const isExternal = /^https?:\/\//i.test(linkUrl);
 
-  const image = (
-    <img
-      src={imgSrc}
-      alt={offer.title || "Special offer"}
-      className="offer-popup-image"
-    />
-  );
+  const handleCta = () => {
+    if (isExternal) {
+      window.open(linkUrl, "_blank", "noopener,noreferrer");
+      return;
+    }
+    navigate(linkUrl);
+  };
 
   return createPortal(
     <div
@@ -49,35 +64,14 @@ export default function OfferPopup() {
       onClick={dismiss}
       role="dialog"
       aria-modal="true"
+      aria-labelledby="offer-popup-headline"
       aria-label={offer.title || "Promotional offer"}
     >
       <div
-        className="offer-popup-panel relative"
+        className="offer-popup-panel"
         onClick={(e) => e.stopPropagation()}
       >
-        <button
-          type="button"
-          onClick={dismiss}
-          data-testid="offer-popup-close"
-          className="offer-popup-close"
-          aria-label="Close popup"
-        >
-          <X className="w-5 h-5" />
-        </button>
-
-        {linkUrl ? (
-          isExternal ? (
-            <a href={linkUrl} target="_blank" rel="noopener noreferrer" className="block">
-              {image}
-            </a>
-          ) : (
-            <Link to={linkUrl} onClick={dismiss} className="block">
-              {image}
-            </Link>
-          )
-        ) : (
-          image
-        )}
+        <OfferPopupCard offer={offer} onClose={dismiss} onCta={handleCta} />
       </div>
     </div>,
     document.body,

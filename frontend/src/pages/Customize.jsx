@@ -25,7 +25,10 @@ import {
   Trash2,
   ShoppingBag,
   Check,
+  Search,
+  X,
 } from "lucide-react";
+import { filterModelsByQuery } from "../lib/modelSearch";
 
 import { useCart } from "../lib/cart";
 import { SHIPPING_FEE } from "../constants/shipping";
@@ -289,33 +292,75 @@ function BrandStep({ brands, onSelect, selected }) {
 }
 
 function ModelStep({ models, brand, onSelect, selected }) {
+  const [query, setQuery] = useState("");
+  const filtered = filterModelsByQuery(models, query);
+
   return (
     <div>
       <div className="label-eyebrow">Step 02 · {brand?.name}</div>
-      <h1 className="font-display text-4xl lg:text-5xl mt-3 mb-10">
+      <h1 className="font-display text-3xl sm:text-4xl lg:text-5xl mt-3 mb-6 sm:mb-8">
         Which model do you have?
       </h1>
-      <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-4">
-        {models.map((m) => (
-          <button
-            key={m.id}
-            data-testid={`model-${m.id}`}
-            onClick={() => onSelect(m)}
-            className={`glass glass-hover rounded-2xl p-4 text-left flex flex-col gap-3 ${selected?.id === m.id ? "ring-2 ring-brand" : ""}`}
-          >
-            <CatalogImage
-              type="model"
-              url={m.image_url}
-              name={m.name}
-              className="w-full aspect-square rounded-xl"
-            />
-            <div>
-              <div className="font-medium">{m.name}</div>
-              <div className="font-mono text-xs text-white/40 mt-1">{brand?.name}</div>
-            </div>
-          </button>
-        ))}
+      <div className="sticky top-16 z-20 -mx-6 mb-6 bg-white/95 px-6 py-3 backdrop-blur md:top-[4.5rem] sm:static sm:mx-0 sm:bg-transparent sm:px-0 sm:py-0 sm:backdrop-blur-none">
+        <label htmlFor="customize-model-search" className="sr-only">
+          Search phone model
+        </label>
+        <div className="relative">
+          <Search className="pointer-events-none absolute left-4 top-1/2 h-4 w-4 -translate-y-1/2 text-neutral-400" />
+          <input
+            id="customize-model-search"
+            data-testid="customize-model-search"
+            type="search"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder={`Search ${brand?.name || "phone"} model`}
+            autoComplete="off"
+            enterKeyHint="search"
+            className="storefront-input w-full rounded-2xl border border-neutral-200 bg-white py-3.5 pl-11 pr-12 text-base text-neutral-900 placeholder:text-neutral-400 focus:outline-none focus:ring-1 focus:ring-brand"
+          />
+          {query && (
+            <button
+              type="button"
+              onClick={() => setQuery("")}
+              className="absolute right-3 top-1/2 grid h-8 w-8 -translate-y-1/2 place-items-center rounded-full text-neutral-400 hover:text-neutral-800"
+              aria-label="Clear model search"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          )}
+        </div>
+        <p className="mt-2 text-xs text-neutral-500">
+          {filtered.length} {filtered.length === 1 ? "model" : "models"}
+          {query.trim() ? ` matching “${query.trim()}”` : ""}
+        </p>
       </div>
+      {filtered.length === 0 ? (
+        <div className="rounded-2xl border border-neutral-200 bg-neutral-50 px-4 py-10 text-center text-sm text-neutral-500">
+          No models match that search. Try a shorter name, like “15” or “S24”.
+        </div>
+      ) : (
+        <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3 sm:gap-4">
+          {filtered.map((m) => (
+            <button
+              key={m.id}
+              data-testid={`model-${m.id}`}
+              onClick={() => onSelect(m)}
+              className={`glass glass-hover rounded-2xl p-3 sm:p-4 text-left flex flex-col gap-3 ${selected?.id === m.id ? "ring-2 ring-brand" : ""}`}
+            >
+              <CatalogImage
+                type="model"
+                url={m.image_url}
+                name={m.name}
+                className="w-full aspect-square rounded-xl"
+              />
+              <div>
+                <div className="font-medium text-sm sm:text-base">{m.name}</div>
+                <div className="font-mono text-xs text-white/40 mt-1">{brand?.name}</div>
+              </div>
+            </button>
+          ))}
+        </div>
+      )}
     </div>
   );
 }

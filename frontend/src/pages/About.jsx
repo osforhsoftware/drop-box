@@ -115,13 +115,13 @@ export default function About() {
           <div className="glass rounded-2xl p-6">
             <Package className="w-6 h-6 text-brand-light mb-4" />
             <div className="font-medium">Order fulfillment</div>
-            <p className="text-sm text-white/60 mt-2">{SHIPPING_INFO.fulfillment}</p>
+            <p className="text-sm text-white/60 mt-2">{SHIPPING_INFO.fulfillment} {SHIPPING_INFO.processingNote}</p>
           </div>
           <div className="glass rounded-2xl p-6">
             <Truck className="w-6 h-6 text-brand-light mb-4" />
             <div className="font-medium">Delivery</div>
             <p className="text-sm text-white/60 mt-2">
-              {SHIPPING_INFO.feeNote} {SHIPPING_INFO.deliveryNote}
+              {SHIPPING_INFO.feeNote} {SHIPPING_INFO.deliveryNote} {SHIPPING_INFO.deliveryVariance}
             </p>
           </div>
         </div>

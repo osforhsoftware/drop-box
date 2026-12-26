@@ -284,7 +284,7 @@ function ProcessTimeline() {
 
 const FAQ = [
   { q: "Can I buy a pre-designed case without uploading art?", a: "Yes — browse our Shop for ready-made templates. Pick your phone model and checkout in minutes." },
-  { q: "How long does shipping take?", a: `${SHIPPING_INFO.deliveryNote} ${SHIPPING_INFO.feeNote}` },
+  { q: "How long does shipping take?", a: `${SHIPPING_INFO.fulfillment} ${SHIPPING_INFO.processingNote}. ${SHIPPING_INFO.deliveryNote} ${SHIPPING_INFO.deliveryVariance} ${SHIPPING_INFO.feeNote}` },
   { q: "What phones do you support?", a: "We support every brand and model listed in our live catalog. Pick your device in Shop or Custom Designer — new brands appear automatically when we add them." },
   { q: "Can I still design my own case?", a: "Absolutely. The custom designer works alongside our template shop — use whichever fits your style." },
 ];
