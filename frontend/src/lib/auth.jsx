@@ -1,5 +1,6 @@
 import { createContext, useContext, useEffect, useState } from "react";
 import { api } from "./api";
+import { safeLocalStorage } from "./storageSafe";
 
 const AuthCtx = createContext(null);
 
